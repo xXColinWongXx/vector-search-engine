@@ -3,11 +3,20 @@ import math
 import numpy as np
 import pytest
 
-from vectorsearch.metrics import squared_l2
+from vectorsearch.metrics import cosine_distance, squared_l2
+
+METRICS = [squared_l2, cosine_distance]
 
 
 def reference_squared_l2(a, b):
     return math.fsum((float(x) - float(y)) ** 2 for x, y in zip(a, b, strict=True))
+
+
+def reference_cosine_distance(a, b):
+    dot = math.fsum(float(x) * float(y) for x, y in zip(a, b, strict=True))
+    a_norm = math.sqrt(math.fsum(float(x) ** 2 for x in a))
+    b_norm = math.sqrt(math.fsum(float(y) ** 2 for y in b))
+    return 1.0 - dot / (a_norm * b_norm)
 
 
 @pytest.mark.parametrize(
@@ -45,11 +54,12 @@ def test_matches_reference_on_random_vectors(dtype):
     assert squared_l2(b, a) == squared_l2(a, b)
 
 
-def test_does_not_mutate_inputs():
+@pytest.mark.parametrize("metric", METRICS)
+def test_does_not_mutate_inputs(metric):
     a = np.array([1.0, -2.0, 3.0], dtype=np.float32)
     b = np.array([0.5, 4.0, -1.0], dtype=np.float64)
     a_before, b_before = a.copy(), b.copy()
-    squared_l2(a, b)
+    metric(a, b)
     np.testing.assert_array_equal(a, a_before)
     np.testing.assert_array_equal(b, b_before)
     assert a.dtype == np.float32
@@ -98,23 +108,25 @@ def test_float64_overflow_raises(a, b):
         np.float64(1.0),
     ],
 )
-def test_rejects_non_arrays(value):
+@pytest.mark.parametrize("metric", METRICS)
+def test_rejects_non_arrays(metric, value):
     vector = np.array([1.0, 2.0])
     with pytest.raises(TypeError):
-        squared_l2(value, vector)
+        metric(value, vector)
     with pytest.raises(TypeError):
-        squared_l2(vector, value)
+        metric(vector, value)
 
 
 @pytest.mark.parametrize(
     "dtype", [np.int64, np.float16, np.complex128, np.bool_, np.object_]
 )
-def test_rejects_unsupported_dtypes(dtype):
+@pytest.mark.parametrize("metric", METRICS)
+def test_rejects_unsupported_dtypes(metric, dtype):
     vector = np.array([1.0, 0.0])
     with pytest.raises(TypeError):
-        squared_l2(vector.astype(dtype), vector)
+        metric(vector.astype(dtype), vector)
     with pytest.raises(TypeError):
-        squared_l2(vector, vector.astype(dtype))
+        metric(vector, vector.astype(dtype))
 
 
 @pytest.mark.parametrize(
@@ -129,17 +141,113 @@ def test_rejects_unsupported_dtypes(dtype):
     ],
     ids=["zero-d", "two-d", "one-d-vs-two-d", "length-mismatch", "empty", "one-empty"],
 )
-def test_rejects_invalid_shapes(a, b):
+@pytest.mark.parametrize("metric", METRICS)
+def test_rejects_invalid_shapes(metric, a, b):
     with pytest.raises(ValueError):
-        squared_l2(a, b)
+        metric(a, b)
 
 
 @pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_rejects_non_finite_values(bad_value, dtype):
+@pytest.mark.parametrize("metric", METRICS)
+def test_rejects_non_finite_values(metric, bad_value, dtype):
     valid = np.array([1.0, 2.0], dtype=dtype)
     invalid = np.array([1.0, bad_value], dtype=dtype)
     with pytest.raises(ValueError):
-        squared_l2(invalid, valid)
+        metric(invalid, valid)
     with pytest.raises(ValueError):
-        squared_l2(valid, invalid)
+        metric(valid, invalid)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.0),
+        ([1.0, 2.0, 3.0], [3.0, 6.0, 9.0], 0.0),
+        ([1.0, -2.0, 3.0], [-2.0, 4.0, -6.0], 2.0),
+        ([1.0, 0.0], [0.0, 5.0], 1.0),
+        ([1.0, 2.0], [-2.0, 1.0], 1.0),
+        ([1.0, 0.0], [1.0, 1.0], 1.0 - 1.0 / math.sqrt(2.0)),
+        ([3.0, 4.0], [4.0, 3.0], 0.04),
+        ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 1.0 - 32.0 / math.sqrt(14.0 * 77.0)),
+        ([-2.5], [4.0], 2.0),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cosine_known_values(a, b, expected, dtype):
+    result = cosine_distance(np.array(a, dtype=dtype), np.array(b, dtype=dtype))
+    assert type(result) is float
+    assert result == pytest.approx(expected, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("a_dtype", "b_dtype"),
+    [
+        (np.float32, np.float32),
+        (np.float64, np.float64),
+        (np.float32, np.float64),
+    ],
+)
+def test_cosine_matches_reference_on_random_vectors(a_dtype, b_dtype):
+    rng = np.random.default_rng(12345)
+    a = rng.standard_normal(128).astype(a_dtype)
+    b = rng.standard_normal(128).astype(b_dtype)
+    expected = reference_cosine_distance(a, b)
+    assert cosine_distance(a, b) == pytest.approx(expected, abs=1e-12)
+    assert cosine_distance(b, a) == cosine_distance(a, b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ([1e308, 1e308], [1e308, 1e308], 0.0),
+        ([1e308, 1e308], [1e308, -1e308], 1.0),
+        ([1e300, 1e300], [1e300, 0.0], 1.0 - 1.0 / math.sqrt(2.0)),
+        ([1e300, 1e-300], [1e-300, 1e300], 1.0),
+        ([5e-324, 5e-324], [5e-324, 0.0], 1.0 - 1.0 / math.sqrt(2.0)),
+        ([1e-300, -1e-300], [-1e-300, 1e-300], 2.0),
+        ([1e300, 1e300], [1e-300, 1e-300], 0.0),
+    ],
+)
+def test_cosine_extreme_float64_values(a, b, expected):
+    assert cosine_distance(np.array(a), np.array(b)) == pytest.approx(
+        expected, abs=1e-15
+    )
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ([3e38, 3e38], [3e38, 0.0], 1.0 - 1.0 / math.sqrt(2.0)),
+        ([1e-45, 1e-45], [1e-45, 0.0], 1.0 - 1.0 / math.sqrt(2.0)),
+    ],
+)
+def test_cosine_extreme_float32_values(a, b, expected):
+    a32 = np.array(a, dtype=np.float32)
+    b32 = np.array(b, dtype=np.float32)
+    assert cosine_distance(a32, b32) == pytest.approx(expected, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ([0.0, 0.0], [1.0, 2.0]),
+        ([1.0, 2.0], [0.0, 0.0]),
+        ([0.0, 0.0], [0.0, 0.0]),
+        ([-0.0, 0.0], [1.0, 2.0]),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_cosine_rejects_zero_vectors(a, b, dtype):
+    with pytest.raises(ValueError):
+        cosine_distance(np.array(a, dtype=dtype), np.array(b, dtype=dtype))
+
+
+def test_cosine_output_range():
+    rng = np.random.default_rng(2024)
+    for _ in range(200):
+        a = rng.standard_normal(16) * 10.0 ** rng.integers(-150, 150)
+        scale = rng.uniform(0.1, 10.0)
+        b = rng.standard_normal(16)
+        for other in (a * scale, -a * scale, b):
+            assert 0.0 <= cosine_distance(a, other) <= 2.0
