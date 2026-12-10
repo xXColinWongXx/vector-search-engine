@@ -1,0 +1,27 @@
+import numpy as np
+
+_SUPPORTED_DTYPES = (np.dtype(np.float32), np.dtype(np.float64))
+
+
+def squared_l2(a: np.ndarray, b: np.ndarray) -> float:
+    for vector in (a, b):
+        if not isinstance(vector, np.ndarray):
+            raise TypeError(f"expected a NumPy array, got {type(vector).__name__}")
+        if vector.dtype not in _SUPPORTED_DTYPES:
+            raise TypeError(f"expected float32 or float64 dtype, got {vector.dtype}")
+    for vector in (a, b):
+        if vector.ndim != 1:
+            raise ValueError(f"expected a one-dimensional array, got {vector.ndim}-D")
+        if vector.size == 0:
+            raise ValueError("vectors must not be empty")
+        if not np.isfinite(vector).all():
+            raise ValueError("vectors must not contain NaN or infinity")
+    if a.shape != b.shape:
+        raise ValueError(f"dimension mismatch: {a.shape[0]} != {b.shape[0]}")
+
+    with np.errstate(over="ignore"):
+        diff = np.subtract(a, b, dtype=np.float64)
+        distance = float(np.dot(diff, diff))
+    if not np.isfinite(distance):
+        raise OverflowError("squared L2 distance exceeds the float64 range")
+    return distance
