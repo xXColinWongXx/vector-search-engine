@@ -42,3 +42,11 @@ def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
         np.dot(a_scaled, a_scaled) * np.dot(b_scaled, b_scaled)
     )
     return float(1.0 - np.clip(similarity, -1.0, 1.0))
+
+
+def negative_inner_product(a: np.ndarray, b: np.ndarray) -> float:
+    _validate_vectors(a, b)
+    product = float(np.dot(a.astype(np.float64), b.astype(np.float64)))
+    if not np.isfinite(product):
+        raise OverflowError("inner product exceeds the float64 range")
+    return -product

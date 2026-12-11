@@ -3,9 +3,9 @@ import math
 import numpy as np
 import pytest
 
-from vectorsearch.metrics import cosine_distance, squared_l2
+from vectorsearch.metrics import cosine_distance, negative_inner_product, squared_l2
 
-METRICS = [squared_l2, cosine_distance]
+METRICS = [squared_l2, cosine_distance, negative_inner_product]
 
 
 def reference_squared_l2(a, b):
@@ -17,6 +17,10 @@ def reference_cosine_distance(a, b):
     a_norm = math.sqrt(math.fsum(float(x) ** 2 for x in a))
     b_norm = math.sqrt(math.fsum(float(y) ** 2 for y in b))
     return 1.0 - dot / (a_norm * b_norm)
+
+
+def reference_negative_inner_product(a, b):
+    return -math.fsum(float(x) * float(y) for x, y in zip(a, b, strict=True))
 
 
 @pytest.mark.parametrize(
@@ -251,3 +255,97 @@ def test_cosine_output_range():
         b = rng.standard_normal(16)
         for other in (a * scale, -a * scale, b):
             assert 0.0 <= cosine_distance(a, other) <= 2.0
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], -32.0),
+        ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], -14.0),
+        ([1.0, 0.0], [0.0, 5.0], 0.0),
+        ([1.0, -2.0], [-1.0, 2.0], 5.0),
+        ([0.0, 0.0], [1.0, 2.0], 0.0),
+        ([0.0, 0.0], [0.0, 0.0], 0.0),
+        ([-1.0, -2.0], [-3.0, 4.0], 5.0),
+        ([-1.5], [2.0], 3.0),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_negative_inner_product_known_values(a, b, expected, dtype):
+    result = negative_inner_product(np.array(a, dtype=dtype), np.array(b, dtype=dtype))
+    assert type(result) is float
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("a_dtype", "b_dtype"),
+    [
+        (np.float32, np.float32),
+        (np.float64, np.float64),
+        (np.float32, np.float64),
+    ],
+)
+def test_negative_inner_product_matches_reference_on_random_vectors(a_dtype, b_dtype):
+    rng = np.random.default_rng(12345)
+    a = rng.standard_normal(128).astype(a_dtype)
+    b = rng.standard_normal(128).astype(b_dtype)
+    expected = reference_negative_inner_product(a, b)
+    assert negative_inner_product(a, b) == pytest.approx(expected, rel=1e-12, abs=1e-12)
+    assert negative_inner_product(b, a) == negative_inner_product(a, b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ([3e38], [3e38]),
+        ([3e38, 3e38], [3e38, -3e38]),
+    ],
+)
+def test_negative_inner_product_float32_values_that_overflow_in_float32(a, b):
+    a32 = np.array(a, dtype=np.float32)
+    b32 = np.array(b, dtype=np.float32)
+    expected = reference_negative_inner_product(a32, b32)
+    assert negative_inner_product(a32, b32) == expected
+
+
+def test_negative_inner_product_large_float64_within_range():
+    a = np.array([1e150, 1e150])
+    b = np.array([1e150, -2e150])
+    assert negative_inner_product(a, b) == pytest.approx(1e300, rel=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ([1e200], [1e200]),
+        ([1e200], [-1e200]),
+        ([1e154, 1e154], [1e154, 1e154]),
+        ([1e200, 1e200], [1e200, -1e200]),
+    ],
+)
+def test_negative_inner_product_float64_overflow_raises(a, b):
+    with pytest.raises(OverflowError):
+        negative_inner_product(np.array(a), np.array(b))
+
+
+def test_negative_inner_product_ranks_larger_inner_products_first():
+    query = np.array([1.0, 2.0])
+    candidates = [
+        np.array([0.0, -1.0]),
+        np.array([4.0, 0.0]),
+        np.array([1.0, 1.0]),
+        np.array([2.0, 2.0]),
+    ]
+    ranked = sorted(
+        candidates, key=lambda vector: negative_inner_product(query, vector)
+    )
+    expected = sorted(candidates, key=lambda vector: -float(np.dot(query, vector)))
+    assert [vector.tolist() for vector in ranked] == [
+        [2.0, 2.0],
+        [4.0, 0.0],
+        [1.0, 1.0],
+        [0.0, -1.0],
+    ]
+    assert [vector.tolist() for vector in ranked] == [
+        vector.tolist() for vector in expected
+    ]
